@@ -24,7 +24,7 @@ from unitree_lerobot.eval_robot.robot_control.robot_hand_brainco import Brainco_
 from unitree_lerobot.eval_robot.robot_control.mobile_control import G1_Mobile_Lift_Controller
 
 
-from unitree_sdk2py.core.channel import ChannelPublisher
+from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelPublisher
 from unitree_sdk2py.idl.std_msgs.msg.dds_ import String_
 
 import logging_mp
@@ -94,13 +94,20 @@ def setup_robot_interface(args: argparse.Namespace) -> dict[str, Any]:
     """
     Initializes robot controllers and IK solvers based on configuration.
     """
+    is_sim = getattr(args, "sim", False)
+    dex1_state_subscribers = None
+    if getattr(args, "ee", "").lower() == "dex1":
+        ChannelFactoryInitialize(1 if is_sim else 0, getattr(args, "network_interface", None) or None)
+        # Arm model loading and its state wait can outlast discovery of the gripper
+        # server. Register the gripper readers first and retain them for its controller.
+        dex1_state_subscribers = Dex1_1_Gripper_Controller.create_state_subscribers()
+
     # ---------- Arm ----------
     arm_spec = ARM_CONFIG[args.arm]
     arm_ik = _build_controller(
         arm_spec["ik_solver"],
         gravity_model=getattr(args, "gravity_model", "legacy-hand14"),
     )
-    is_sim = getattr(args, "sim", False)
     arm_ctrl = _build_controller(
         arm_spec["controller"],
         motion_mode=args.motion,
@@ -137,6 +144,7 @@ def setup_robot_interface(args: argparse.Namespace) -> dict[str, Any]:
             action_arr,
             simulation_mode=is_sim,
             dds_timeout=getattr(args, "dds_timeout", 8.0),
+            state_subscribers=dex1_state_subscribers,
         )
 
         ee_shared_mem = {

@@ -243,6 +243,22 @@ kTopicGripperRightState = "rt/dex1/right/state"
 
 
 class Dex1_1_Gripper_Controller:
+    @staticmethod
+    def create_state_subscribers():
+        """Register both state readers immediately after DDS initialization, before arm setup.
+
+        On the real G1-D, readers registered after arm initialization can discover the
+        Dex1 writers but never receive samples. Keep these readers and reuse them in
+        the controller rather than creating new readers after the arm startup wait.
+        """
+        subscribers = tuple(
+            ChannelSubscriber(topic, MotorStates_)
+            for topic in (kTopicGripperLeftState, kTopicGripperRightState)
+        )
+        for subscriber in subscribers:
+            subscriber.Init()
+        return subscribers
+
     def __init__(
         self,
         left_gripper_value_in,
@@ -255,6 +271,7 @@ class Dex1_1_Gripper_Controller:
         Unit_Test=False,
         simulation_mode=False,
         dds_timeout=8.0,
+        state_subscribers=None,
     ):
         """
         [note] A *_array type parameter requires using a multiprocessing Array, because it needs to be passed to the internal child process
@@ -266,6 +283,7 @@ class Dex1_1_Gripper_Controller:
         fps: Control frequency
         Unit_Test: Whether to enable unit testing
         simulation_mode: Whether to use simulation mode (default is False, which means using real robot)
+        state_subscribers: Optional pre-initialized (left, right) state readers from before arm setup.
         """
 
         logger_mp.info("Initialize Dex1_1_Gripper_Controller...")
@@ -280,16 +298,15 @@ class Dex1_1_Gripper_Controller:
         else:
             ChannelFactoryInitialize(0)
 
-        # initialize handcmd publisher and handstate subscriber
+        self.LeftGripperState_subscriber, self.RightGripperState_subscriber = (
+            state_subscribers if state_subscribers is not None else self.create_state_subscribers()
+        )
+
+        # initialize handcmd publishers after the state readers
         self.LeftGripperCmb_publisher = ChannelPublisher(kTopicGripperLeftCommand, MotorCmds_)
         self.LeftGripperCmb_publisher.Init()
         self.RightGripperCmb_publisher = ChannelPublisher(kTopicGripperRightCommand, MotorCmds_)
         self.RightGripperCmb_publisher.Init()
-
-        self.LeftGripperState_subscriber = ChannelSubscriber(kTopicGripperLeftState, MotorStates_)
-        self.LeftGripperState_subscriber.Init()
-        self.RightGripperState_subscriber = ChannelSubscriber(kTopicGripperRightState, MotorStates_)
-        self.RightGripperState_subscriber.Init()
 
         # Shared Arrays for gripper states
         self.left_gripper_state_value = Value("d", 0.0, lock=True)
@@ -301,14 +318,18 @@ class Dex1_1_Gripper_Controller:
         self.subscribe_state_thread.start()
 
         wait_start = time.monotonic()
+        next_warning = wait_start + 1.0
         while not self.gripper_sub_ready:
-            if dds_timeout and time.monotonic() - wait_start > dds_timeout:
+            now = time.monotonic()
+            if dds_timeout and now - wait_start > dds_timeout:
                 raise TimeoutError(
                     "[Dex1_1_Gripper_Controller] Timed out waiting for rt/dex1/*/state. "
                     "Check the Dex1 service, robot-side --network interface, and DDS type compatibility."
                 )
+            if now >= next_warning:
+                logger_mp.warning("[Dex1_1_Gripper_Controller] Waiting to subscribe dds...")
+                next_warning = now + 1.0
             time.sleep(0.01)
-            logger_mp.warning("[Dex1_1_Gripper_Controller] Waiting to subscribe dds...")
         logger_mp.info("[Dex1_1_Gripper_Controller] Subscribe dds ok.")
 
         with left_gripper_value_in.get_lock():
